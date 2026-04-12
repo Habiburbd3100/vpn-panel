@@ -12,102 +12,185 @@ function readJsonFile($path, $default = []) {
     return is_array($data) ? $data : $default;
 }
 
+function getCurrentHost() {
+    if (!empty($_SERVER['HTTP_HOST'])) {
+        return $_SERVER['HTTP_HOST'];
+    }
+    if (!empty($_SERVER['SERVER_NAME'])) {
+        return $_SERVER['SERVER_NAME'];
+    }
+    return 'localhost';
+}
+
 $baseDir = __DIR__;
 
 $settings = readJsonFile($baseDir . '/settings.json', [
     "panel_name" => "RabbiDev Panel",
     "panel_version" => "1.0.0",
-    "admin_name" => "admin",
-    "default_protocol" => "XRAY WS",
     "default_dns" => "",
-    "default_server_ip" => "",
-    "notice_text" => "Welcome to RabbiDev Panel"
+    "default_protocol" => "XRAY WS"
 ]);
 
-$servers = readJsonFile($baseDir . '/servers.json', []);
 $users = readJsonFile($baseDir . '/users.json', []);
-$jsonConfigs = readJsonFile($baseDir . '/json_configs.json', []);
 $dnsRecords = readJsonFile($baseDir . '/dns_records.json', []);
-$logs = readJsonFile($baseDir . '/logs.json', []);
+$servers = readJsonFile($baseDir . '/servers.json', []);
 
-$activeServers = [];
-foreach ($servers as $server) {
-    $status = $server['status'] ?? '';
-    if ($status === 'Online' || $status === 'Installed') {
-        $activeServers[] = [
-            "id" => $server['id'] ?? '',
-            "name" => $server['name'] ?? '',
-            "ip" => $server['ip'] ?? '',
-            "port" => $server['port'] ?? '',
-            "protocol" => $server['protocol'] ?? '',
-            "status" => $status,
-            "last_check" => $server['last_check'] ?? ''
-        ];
-    }
+$username = trim($_GET['username'] ?? '');
+
+if ($username === '') {
+    echo json_encode([
+        "success" => false,
+        "message" => "username parameter required",
+        "example" => "/panel/api.php?username=623842"
+    ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    exit;
 }
 
-$activeJsonConfigs = [];
-foreach ($jsonConfigs as $config) {
-    if (($config['status'] ?? '') === 'Active') {
-        $activeJsonConfigs[] = [
-            "id" => $config['id'] ?? '',
-            "name" => $config['name'] ?? '',
-            "domain" => $config['domain'] ?? '',
-            "server_ip" => $config['server_ip'] ?? '',
-            "protocol" => $config['protocol'] ?? '',
-            "port" => $config['port'] ?? '',
-            "status" => $config['status'] ?? '',
-            "created_at" => $config['created_at'] ?? ''
-        ];
-    }
-}
-
-$premiumCount = 0;
-$resellerCount = 0;
-$activePremiumCount = 0;
+$foundUser = null;
 
 foreach ($users as $user) {
-    $type = $user['type'] ?? '';
-    $status = $user['status'] ?? '';
-
-    if ($type === 'premium') {
-        $premiumCount++;
-        if ($status === 'Active') {
-            $activePremiumCount++;
-        }
+    if (($user['type'] ?? '') !== 'premium') {
+        continue;
     }
 
-    if ($type === 'reseller') {
-        $resellerCount++;
+    if (($user['username'] ?? '') === $username) {
+        $foundUser = $user;
+        break;
     }
 }
 
-$response = [
-    "success" => true,
-    "generated_at" => date('Y-m-d H:i:s'),
-    "panel" => [
-        "name" => $settings['panel_name'] ?? 'RabbiDev Panel',
-        "version" => $settings['panel_version'] ?? '1.0.0',
-        "admin_name" => $settings['admin_name'] ?? 'admin',
-        "default_protocol" => $settings['default_protocol'] ?? '',
-        "default_dns" => $settings['default_dns'] ?? '',
-        "default_server_ip" => $settings['default_server_ip'] ?? '',
-        "notice_text" => $settings['notice_text'] ?? ''
-    ],
-    "stats" => [
-        "total_servers" => count($servers),
-        "active_servers" => count($activeServers),
-        "total_json_configs" => count($jsonConfigs),
-        "active_json_configs" => count($activeJsonConfigs),
-        "total_users" => count($users),
-        "premium_users" => $premiumCount,
-        "active_premium_users" => $activePremiumCount,
-        "resellers" => $resellerCount,
-        "dns_records" => count($dnsRecords),
-        "logs" => count($logs)
-    ],
-    "servers" => $activeServers,
-    "configs" => $activeJsonConfigs
-];
+if (!$foundUser) {
+    echo json_encode([
+        "success" => false,
+        "message" => "User not found"
+    ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    exit;
+}
 
-echo json_encode($response, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+if (($foundUser['status'] ?? '') === 'Expired') {
+    echo json_encode([
+        "success" => false,
+        "message" => "User expired"
+    ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+if (($foundUser['blocked'] ?? 'No') === 'Yes') {
+    echo json_encode([
+        "success" => false,
+        "message" => "User blocked"
+    ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+/*
+ |------------------------------------------------------------
+ | Dynamic host resolve
+ |------------------------------------------------------------
+ | Priority:
+ | 1. settings.json -> default_dns
+ | 2. first active dns record
+ | 3. current host
+*/
+$bdhost = trim($settings['default_dns'] ?? '');
+
+if ($bdhost === '') {
+    foreach ($dnsRecords as $record) {
+        if (($record['status'] ?? '') !== 'Active') {
+            continue;
+        }
+
+        $name = trim($record['name'] ?? '');
+        $domain = trim($record['domain'] ?? '');
+
+        if ($domain !== '') {
+            if ($name === '@' || $name === '') {
+                $bdhost = $domain;
+            } else {
+                $bdhost = $name . '.' . $domain;
+            }
+            break;
+        }
+    }
+}
+
+if ($bdhost === '') {
+    $bdhost = getCurrentHost();
+}
+
+/*
+ |------------------------------------------------------------
+ | Dynamic key resolve
+ |------------------------------------------------------------
+ | Priority:
+ | 1. bdkey field
+ | 2. key field
+ | 3. username
+*/
+$bdkey = trim($foundUser['bdkey'] ?? '');
+if ($bdkey === '') {
+    $bdkey = trim($foundUser['key'] ?? '');
+}
+if ($bdkey === '') {
+    $bdkey = trim($foundUser['username'] ?? '');
+}
+
+$path = '/ws-rabbidev';
+
+/*
+ |------------------------------------------------------------
+ | Optional protocol detect
+ |------------------------------------------------------------
+*/
+$defaultProtocol = trim($settings['default_protocol'] ?? 'XRAY WS');
+
+/*
+ |------------------------------------------------------------
+ | Final links
+ |------------------------------------------------------------
+*/
+$tlsWs = "vless://{$bdkey}@{$bdhost}:443?mode=auto&path={$path}&security=tls&encryption=none&host={$bdhost}&type=ws&sni={$bdhost}#RabbiDev-TLS-443";
+
+$httpWs = "vless://{$bdkey}@{$bdhost}:80?path={$path}&security=none&encryption=none&host={$bdhost}&type=ws#RabbiDev-WS-80";
+
+$grpc = "vless://{$bdkey}@{$bdhost}:443?mode=gun&security=tls&type=grpc&serviceName=grpc-rabbidev&sni={$bdhost}#RabbiDev-gRPC";
+
+echo json_encode([
+    "success" => true,
+    "brand" => "RabbiDev",
+    "generated_at" => date('Y-m-d H:i:s'),
+    "user" => [
+        "username" => $foundUser['username'] ?? '',
+        "upline" => $foundUser['upline'] ?? 'admin',
+        "status" => $foundUser['status'] ?? 'Active',
+        "blocked" => $foundUser['blocked'] ?? 'No',
+        "expiry_time" => $foundUser['expiry_time'] ?? '',
+        "countdown" => $foundUser['countdown'] ?? ''
+    ],
+    "dynamic" => [
+        "bdkey" => $bdkey,
+        "bdhost" => $bdhost,
+        "default_protocol" => $defaultProtocol,
+        "path" => $path
+    ],
+    "configs" => [
+        [
+            "name" => "RabbiDev-TLS-443",
+            "type" => "ws-tls",
+            "template" => "vless://{bdkey}@{bdhost}:443?mode=auto&path=/ws-rabbidev&security=tls&encryption=none&host={bdhost}&type=ws&sni={bdhost}#RabbiDev-TLS-443",
+            "final_link" => $tlsWs
+        ],
+        [
+            "name" => "RabbiDev-WS-80",
+            "type" => "ws-http",
+            "template" => "vless://{bdkey}@{bdhost}:80?path=/ws-rabbidev&security=none&encryption=none&host={bdhost}&type=ws#RabbiDev-WS-80",
+            "final_link" => $httpWs
+        ],
+        [
+            "name" => "RabbiDev-gRPC",
+            "type" => "grpc-tls",
+            "template" => "vless://{bdkey}@{bdhost}:443?mode=gun&security=tls&type=grpc&serviceName=grpc-rabbidev&sni={bdhost}#RabbiDev-gRPC",
+            "final_link" => $grpc
+        ]
+    ]
+], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
